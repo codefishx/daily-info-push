@@ -13,20 +13,8 @@ from models import CurationResult
 
 logger = logging.getLogger()
 
-LIST_ITEM_RANGES: dict[str, tuple[int, int]] = {
-    "main": (4, 8),
-    "ai_cs": (0, 2),
-    "opensource": (0, 1),
-    "product": (0, 2),
-    "business": (0, 2),
-    "economy": (0, 1),
-    "macro": (0, 1),
-    "biotech_med": (0, 1),
-    "science": (0, 1),
-    "tool": (0, 1),
-    "hot": (0, 1),
-    "notable": (0, 1),
-}
+MAIN_ITEM_RANGE = (3, 6)
+MAX_NEWS_ITEMS = 13
 
 
 class CurationValidationError(Exception):
@@ -38,23 +26,41 @@ def validate_curation(result: CurationResult, valid_ids: set[str]) -> None:
     """校验 LLM 输出质量，不通过则抛出 CurationValidationError。"""
     errors = []
     seen_ids = set()
+    seen_list_ids = set()
+    news_count = 0
     for ranking_list in result.lists:
-        for item in ranking_list.items:
+        list_id = ranking_list.list_id
+        items = ranking_list.items
+        if list_id in seen_list_ids:
+            errors.append(f"重复榜单: {list_id}")
+        seen_list_ids.add(list_id)
+
+        if list_id == "summary":
+            if len(items) != 1 or items[0].id != "__summary__":
+                errors.append("小结榜只能包含一条 __summary__")
+            continue
+
+        news_count += len(items)
+        min_items, max_items = MAIN_ITEM_RANGE if list_id == "main" else (0, 1)
+        if not min_items <= len(items) <= max_items:
+            errors.append(
+                f"榜单 {list_id} 共 {len(items)} 条，"
+                f"不符合 {min_items}～{max_items} 条要求"
+            )
+
+        for item in items:
             if item.id == "__summary__":
+                errors.append(f"榜单 {list_id} 不得包含小结")
                 continue
             if item.id not in valid_ids:
                 errors.append(f"幽灵 ID: {item.id}")
             if item.id in seen_ids:
                 errors.append(f"重复 ID: {item.id}")
             seen_ids.add(item.id)
-        item_range = LIST_ITEM_RANGES.get(ranking_list.list_id)
-        if item_range:
-            min_items, max_items = item_range
-            if not min_items <= len(ranking_list.items) <= max_items:
-                errors.append(
-                    f"榜单 {ranking_list.list_id} 共 {len(ranking_list.items)} 条，"
-                    f"不符合 {min_items}～{max_items} 条要求"
-                )
+    if "main" not in seen_list_ids:
+        errors.append("缺少综合榜")
+    if news_count > MAX_NEWS_ITEMS:
+        errors.append(f"新闻共 {news_count} 条，超过 {MAX_NEWS_ITEMS} 条上限")
     if errors:
         raise CurationValidationError("; ".join(errors))
 
@@ -148,7 +154,7 @@ def curate(
                     if item.id in num_to_orig:
                         item.id = num_to_orig[item.id]
 
-            validate_curation(result, valid_ids | {"__summary__"})
+            validate_curation(result, valid_ids)
 
             return result
 
